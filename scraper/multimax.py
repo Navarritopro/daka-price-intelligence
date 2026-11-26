@@ -22,6 +22,10 @@ VENEZUELA_TZ = ZoneInfo("America/Caracas")
 DEVALUE_CONSTANTS = {-1: None, -2: None, -3: math.nan, -4: math.inf, -5: -math.inf, -6: -0.0}
 
 
+class MultimaxAccessDeniedError(RuntimeError):
+    """Un rechazo de acceso no se resuelve repitiendo la misma petición."""
+
+
 @dataclass(frozen=True)
 class Product:
     external_id: str
@@ -85,6 +89,8 @@ class MultimaxScraper:
             "Content-Type": "application/json",
             "Origin": BASE_URL,
             "Referer": f"{BASE_URL}/",
+            # Cabecera pública que el propio sitio incorpora a sus llamadas POST.
+            "x-eco-csrf": "1",
             "User-Agent": "DAKA-Price-Lab/3.0 catalog-monitor",
         })
 
@@ -136,11 +142,25 @@ class MultimaxScraper:
                     json={"categoryPath": [], "filters": {}, "page": page, "limit": self.batch_size},
                     timeout=self.timeout,
                 )
+                if response.status_code in {401, 403}:
+                    try:
+                        payload = response.json()
+                    except ValueError:
+                        payload = None
+                    code = payload.get("code") if isinstance(payload, dict) else None
+                    known_code = code if code in {"CROSS_SITE_REQUEST", "FORBIDDEN", "UNAUTHORIZED"} else "ACCESS_DENIED"
+                    raise MultimaxAccessDeniedError(
+                        f"Multimax rechazó la página {page}: HTTP {response.status_code} ({known_code}). "
+                        "No se reintenta un rechazo de acceso. No se publicará esta captura; "
+                        "se conserva la última ejecución exitosa."
+                    )
                 response.raise_for_status()
                 decoded = decode_devalue(response.json())
                 if not isinstance(decoded, dict):
                     raise RuntimeError("Multimax devolvió un catálogo con formato inesperado")
                 return decoded
+            except MultimaxAccessDeniedError:
+                raise
             except (requests.RequestException, ValueError, RuntimeError) as exc:
                 error = exc
                 if attempt < 3:
@@ -282,3 +302,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
